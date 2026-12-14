@@ -18,7 +18,7 @@ async function checkSession(){
  try {const res=await fetch(SESSION_ENDPOINT,{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});if(res.ok){const data=await res.json();backendAvailable=typeof data.authenticated==='boolean';authenticated=data.authenticated===true;}}catch(e){authenticated=false;}render();
 }
 document.getElementById('kakao-login').addEventListener('click',()=>{
- if(!backendAvailable){status('카카오 공식 로그인 화면을 엽니다. 냥 사이트로 자동 복귀하려면 카카오 로그인 연동이 필요합니다.');window.open(KAKAO_OFFICIAL_PREVIEW,'_blank','noopener,noreferrer');return;}
+ if(!backendAvailable){status('이 사이트를 사용 할려면 로그인이 필요합니다.');window.open(KAKAO_OFFICIAL_PREVIEW,'_blank','noopener,noreferrer');return;}
  location.assign(KAKAO_LOGIN_ENDPOINT);
 });
 window.addEventListener('hashchange',render);window.addEventListener('pageshow',checkSession);render();checkSession();
