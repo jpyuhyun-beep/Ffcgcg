@@ -1,0 +1,15 @@
+begin;
+create or replace function public.nyang_live_session_allowed(p_token text,p_owner uuid,p_channel text) returns boolean language sql security definer set search_path='' as $$
+select exists(select 1 from nyang_private.live_secret where digest=encode(sha256(convert_to(p_token,'UTF8')),'hex'))
+and exists(select 1 from nyang_private.admins a left join nyang_private.developer_extra_roles x on x.user_id=a.user_id where a.user_id=p_owner and (a.role in ('admin','admin_moderator') or (a.role='super_admin' and x.role in ('admin','admin_moderator'))))
+and exists(select 1 from nyang_private.live_links where user_id=p_owner and handle=p_channel)
+and exists(select 1 from public.nyang_tiktok_accounts where user_id=p_owner);
+$$;
+create or replace function public.nyang_live_session_event(p_token text,p_owner uuid,p_channel text,p_kind text,p_id text,p_handle text,p_event text,p_amount bigint,p_code text) returns jsonb language plpgsql security definer set search_path='' as $$
+begin
+ if not public.nyang_live_session_allowed(p_token,p_owner,p_channel) then return jsonb_build_object('status','revoked'); end if;
+ return public.nyang_live_event(p_token,p_kind,p_id,p_handle,p_event,p_amount,p_code);
+end; $$;
+revoke all on function public.nyang_live_session_allowed(text,uuid,text),public.nyang_live_session_event(text,uuid,text,text,text,text,text,bigint,text) from public,anon,authenticated;
+grant execute on function public.nyang_live_session_allowed(text,uuid,text),public.nyang_live_session_event(text,uuid,text,text,text,text,text,bigint,text) to anon,authenticated;
+commit;
