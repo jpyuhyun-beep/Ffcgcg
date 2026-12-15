@@ -196,7 +196,7 @@ async function livePanel(v){
  const {data,error}=await client.rpc('nyang_live_status');if(v!==ttVersion||error)return;
  const panel=document.createElement('div');panel.id='live-panel';tt('unlink').after(panel);
  if(data){panel.textContent='LIVE 연결 완료: @'+data;return;}
- const b=document.createElement('button');b.textContent='LIVE 채팅 계정 연결';panel.append(b);b.onclick=async()=>{if(!pinReady)return;const h=prompt('본인의 틱톡 @아이디');if(!h)return;b.disabled=true;try{const {data,error}=await client.rpc('nyang_live_code',{p_handle:h.trim().replace(/^@/,'')});if(error)throw error;const p=document.createElement('p');p.textContent='10분 안에 @dancer_j_ 방송 채팅에 입력: !link '+data;panel.append(p);}catch(e){alert('연결 코드 발급 실패');}finally{b.disabled=false;}};
+ const b=document.createElement('button');b.textContent='LIVE 채팅 계정 연결';panel.append(b);b.onclick=async()=>{if(!pinReady)return;const h=prompt('본인의 틱톡 @아이디');if(!h)return;b.disabled=true;try{const {data,error}=await client.rpc('nyang_live_code',{p_handle:h.trim().replace(/^@/,'')});if(error)throw error;const p=document.createElement('p');p.textContent='10분 안에 이미 연결된 냥 지원 방송 채팅에 입력: !link '+data;panel.append(p);}catch(e){alert('연결 코드 발급 실패');}finally{b.disabled=false;}};
 }
 let ttActive=false,ttVersion=0;const tt=id=>document.getElementById('tiktok-'+id);
 async function ttLoad(){
