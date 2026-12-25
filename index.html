@@ -93,6 +93,8 @@
 .ny-directory-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .nyang-item-page .ny-directory-name{font-size:18px;font-weight:750;overflow-wrap:anywhere;min-width:0;flex:1}
 .ny-directory-balance{min-width:0;max-width:100%;text-align:right}
+.ny-user-kind{display:inline-block;vertical-align:middle;font-size:11px;line-height:1.3;font-weight:700;color:#f5ca83;background:#4b3520;border:1px solid #70522f;border-radius:7px;padding:3px 6px;margin-left:7px;white-space:nowrap}
+.ny-user-kind-label{min-width:0;overflow-wrap:anywhere}
 .ny-directory-balance small{display:block;color:#aab4c6;font-size:12px}
 .ny-directory-balance strong{display:block;font-size:22px;color:#a5c2ff;font-weight:800;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .ny-directory-inventory{border-top:1px solid #30394a;margin-top:13px;padding-top:12px}
@@ -341,14 +343,111 @@ function paintAcctPins(){const list=document.getElementById('accountpin-list');l
 async function loadAcctPins(){if(!acctActive())return;acctLoaded=true;const req=++acctReq;const status=document.getElementById('accountpin-status');status.textContent='회원 조회 중…';try{const {data,error}=await client.rpc('nyang_account_pin_users');if(req!==acctReq||!acctActive())return;if(error||!Array.isArray(data))throw Error();acctRows=data;status.textContent='전체 회원 '+data.length+'명';paintAcctPins();}catch(e){if(req===acctReq&&acctActive())status.textContent='조회 실패 · SQL 설정을 확인해 주세요';}}
 document.getElementById('accountpin-open').onclick=()=>{if(superAllowed)location.hash='admin-accountpin';};document.getElementById('accountpin-back').onclick=()=>location.hash='admin';document.getElementById('accountpin-home').onclick=()=>location.hash='';document.getElementById('accountpin-search').oninput=paintAcctPins;
 
-let autoLoaded=false,autoReq=0,autoRows=[],autoBusy=false;
+let autoLoaded=false,autoReq=0,autoRows=[],autoListsReady=false,autoPickerReq=0,autoPickerLoading=false,autoOptionKeys=new Set(),autoAction=null;
 const ae=id=>document.getElementById('auto-'+id);
+const autoUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const autoKey=(id,temporary)=> (temporary?'temp:':'real:')+id;
 function autoActive(){return authenticated&&pinReady&&accountPinReady&&adminAllowed&&superAllowed&&location.hash==='#admin-auto'&&!document.hidden;}
-function paintAuto(){ae('list').replaceChildren();const q=ae('search').value.toLowerCase();for(const u of autoRows.filter(u=>(u.nickname||'').toLowerCase().includes(q)||(u.account_number||'').includes(q))){const row=moneyNode('div','');row.className='money-row';row.append(moneyNode('strong',u.nickname||'닉네임 미설정'),moneyNode('small',u.account_number||''),moneyNode('p','매월 '+u.day+'일 · '+BigInt(u.amount).toLocaleString('ko-KR')+'냥'),moneyNode('small','다음 지급: '+u.next_date));for(const label of ['수정','설정 해제']){const b=moneyNode('button',label);b.className='users-button';b.onclick=()=>label==='수정'?openAuto(u):saveAuto(u.id,null,u.day);row.append(b);}ae('list').append(row);}}
-async function loadAuto(){if(!autoActive())return;autoLoaded=true;const r=++autoReq;ae('status').textContent='조회 중…';const {data,error}=await client.rpc('nyang_auto_list');if(r!==autoReq||!autoActive())return;if(error){ae('status').textContent='조회 실패 · SQL 확인';return;}autoRows=data;ae('status').textContent='설정된 회원 '+data.length+'명';paintAuto();}
-async function openAuto(u){if(!autoActive()||autoBusy)return;const r=autoReq;const {data,error}=await client.rpc('nyang_role_users');if(r!==autoReq||!autoActive())return;if(error){alert('회원 조회 실패');return;}ae('user').replaceChildren();for(const m of data.filter(m=>m.account_number&&(u?m.id===u.id:!autoRows.some(x=>x.id===m.id)))){const o=moneyNode('option',(m.nickname||'닉네임 미설정')+' · '+m.account_number);o.value=m.id;ae('user').append(o);}ae('amount').value=u?u.amount:'';ae('day').value=u?u.day:1;ae('form').hidden=false;}
-async function saveAuto(id,amount,day){if(!autoActive()||autoBusy||!id)return;if(amount!==null&&(!/^[0-9]{1,16}$/.test(amount)||BigInt(amount)<1n||!Number.isInteger(day)||day<1||day>28)){alert('금액과 지급일(1~28일)을 확인해 주세요.');return;}if(!confirm(amount===null?'자동 지급을 해제할까요?':'자동 지급을 저장할까요?'))return;autoBusy=true;try{const {error}=await client.rpc('nyang_auto_set',{p_user:id,p_amount:amount,p_day:day});if(error)throw error;if(autoActive()){ae('form').hidden=true;await loadAuto();}}catch(e){if(autoActive())alert('저장 실패');}finally{autoBusy=false;}}
-ae('open').onclick=()=>{if(superAllowed)location.hash='admin-auto';};ae('back').onclick=()=>location.hash='admin';ae('home').onclick=()=>location.hash='';ae('search').oninput=paintAuto;ae('add').onclick=()=>openAuto(null);ae('cancel').onclick=()=>ae('form').hidden=true;ae('save').onclick=()=>saveAuto(ae('user').value,ae('amount').value.trim(),Number(ae('day').value));
+function autoContext(){
+ const g=generation,uid=currentUser;
+ return ()=>autoActive()&&g===generation&&uid===currentUser;
+}
+function syncAutoControls(){
+ const busy=!!autoAction||autoPickerLoading;
+ ae('add').disabled=busy||!autoListsReady;
+ ae('save').disabled=busy||!autoListsReady||!autoOptionKeys.has(ae('user').value);
+ ae('user').disabled=busy;ae('amount').disabled=busy;ae('day').disabled=busy;
+ ae('cancel').disabled=!!autoAction;
+ for(const b of ae('list').querySelectorAll('button'))b.disabled=busy||!autoListsReady;
+}
+function clearAutoPicker(){
+ autoPickerReq++;autoPickerLoading=false;autoOptionKeys.clear();ae('form').hidden=true;ae('user').replaceChildren();ae('amount').value='';ae('day').value='1';
+}
+function clearAuto(){
+ autoLoaded=false;autoReq++;autoRows=[];autoListsReady=false;autoAction=null;clearAutoPicker();ae('list').replaceChildren();ae('status').textContent='';syncAutoControls();
+}
+function autoNormalize(raw,temporary){
+ if(!raw||typeof raw.id!=='string'||!autoUuid.test(raw.id)||(raw.nickname!=null&&typeof raw.nickname!=='string'))throw Error('Invalid automatic-points member');
+ if(typeof raw.amount==='number'&&!Number.isSafeInteger(raw.amount))throw Error('Invalid automatic-points amount');
+ const amount=String(raw.amount),day=Number(raw.day);
+ if(!/^[0-9]{1,16}$/.test(amount)||BigInt(amount)<1n||!Number.isInteger(day)||day<1||day>28||typeof raw.next_date!=='string')throw Error('Invalid automatic-points schedule');
+ return {id:raw.id,key:autoKey(raw.id,temporary),is_temporary:temporary,nickname:raw.nickname||'닉네임 미설정',account_number:typeof raw.account_number==='string'?raw.account_number:'',amount,day,next_date:raw.next_date};
+}
+function paintAuto(){
+ if(!autoActive())return;
+ const list=ae('list');list.replaceChildren();const q=ae('search').value.trim().toLowerCase();
+ for(const u of autoRows.filter(u=>u.nickname.toLowerCase().includes(q)||u.account_number.includes(q)||(u.is_temporary&&'임시 사용자'.includes(q)))){
+  const row=moneyNode('div','');row.className='money-row';
+  const name=moneyNode('strong',u.nickname);
+  if(u.is_temporary){const badge=moneyNode('span','임시 사용자');badge.className='ny-user-kind';name.append(badge);}
+  row.append(name,moneyNode('small',u.is_temporary?'임시 사용자로 지급':u.account_number),moneyNode('p','매월 '+u.day+'일 · '+BigInt(u.amount).toLocaleString('ko-KR')+'냥'),moneyNode('small','다음 지급: '+u.next_date));
+  for(const label of ['수정','설정 해제']){const b=moneyNode('button',label);b.className='users-button';b.onclick=()=>label==='수정'?openAuto(u):saveAuto(u.key,null,u.day);row.append(b);}
+  list.append(row);
+ }
+ syncAutoControls();
+}
+async function loadAuto(){
+ if(!autoActive())return;
+ autoLoaded=true;autoListsReady=false;autoRows=[];clearAutoPicker();
+ const r=++autoReq,context=autoContext(),active=()=>r===autoReq&&context();
+ ae('status').textContent='조회 중…';paintAuto();
+ try{
+  const [real,temp]=await Promise.all([client.rpc('nyang_auto_list'),client.rpc('nyang_temp_auto_list')]);
+  if(!active())return;
+  if(real.error||temp.error||!Array.isArray(real.data)||!Array.isArray(temp.data))throw Error('Invalid automatic-points list');
+  const rows=[...real.data.map(u=>autoNormalize(u,false)),...temp.data.map(u=>autoNormalize(u,true))],seen=new Set();
+  for(const u of rows){if(seen.has(u.key))throw Error('Duplicate schedule');seen.add(u.key);}
+  autoRows=rows.sort((a,b)=>a.nickname.localeCompare(b.nickname,'ko')||a.key.localeCompare(b.key));autoListsReady=true;
+  ae('status').textContent='설정된 회원 '+autoRows.length+'명';paintAuto();
+ }catch(e){if(active()){autoListsReady=false;autoRows=[];ae('status').textContent='조회 실패 · 자동 포인트 SQL을 확인해 주세요.';paintAuto();}}
+}
+async function openAuto(u){
+ if(!autoActive()||!autoListsReady||autoAction||autoPickerLoading||(u&&!autoRows.some(x=>x.key===u.key)))return;
+ clearAutoPicker();autoPickerLoading=true;
+ const req=++autoPickerReq,r=autoReq,context=autoContext(),active=()=>req===autoPickerReq&&r===autoReq&&context();
+ syncAutoControls();
+ try{
+  const [real,temp]=await Promise.all([client.rpc('nyang_role_users'),client.rpc('nyang_item_manage_members')]);
+  if(!active())return;
+  if(real.error||temp.error||!Array.isArray(real.data)||!Array.isArray(temp.data))throw Error('Invalid members');
+  const candidates=[],seen=new Set();
+  const add=(id,nickname,temporary,account)=>{
+   if(typeof id!=='string'||!autoUuid.test(id)||(!temporary&&!account))return;
+   const key=autoKey(id,temporary);
+   if(seen.has(key)||(u?key!==u.key:autoRows.some(x=>x.key===key)))return;
+   seen.add(key);candidates.push({key,nickname:typeof nickname==='string'&&nickname.trim()?nickname:'닉네임 미설정',temporary,account});
+  };
+  for(const m of real.data)if(m&&typeof m.account_number==='string'&&m.account_number.trim())add(m.id,m.nickname,false,m.account_number);
+  for(const m of temp.data)if(m?.is_temporary===true)add(m.user_id,m.nickname,true,'');
+  candidates.sort((a,b)=>a.nickname.localeCompare(b.nickname,'ko')||a.key.localeCompare(b.key));
+  ae('user').replaceChildren();
+  for(const m of candidates){
+   const o=moneyNode('option',m.nickname+' · '+(m.temporary?'임시 사용자 · '+m.key.slice(5,13):m.account));o.value=m.key;
+   ae('user').append(o);autoOptionKeys.add(m.key);
+  }
+  if(!candidates.length){alert(u?'해당 회원을 확인할 수 없어요. 목록을 다시 열어 주세요.':'자동 포인트를 설정할 수 있는 회원이 없어요.');return;}
+  ae('amount').value=u?u.amount:'';ae('day').value=u?u.day:1;ae('form').hidden=false;
+ }catch(e){if(active())alert('회원 조회 실패 · 자동 포인트 SQL을 확인해 주세요.');}
+ finally{if(active()){autoPickerLoading=false;syncAutoControls();}}
+}
+async function saveAuto(key,amount,day){
+ if(!autoActive()||!autoListsReady||autoAction||autoPickerLoading||typeof key!=='string')return;
+ const temporary=key.startsWith('temp:'),real=key.startsWith('real:'),id=key.slice(5);
+ if((!temporary&&!real)||!autoUuid.test(id))return;
+ if(amount===null){if(!autoRows.some(x=>x.key===key))return;}
+ else if(!autoOptionKeys.has(key)||!/^\d{1,16}$/.test(amount)||BigInt(amount)<1n||!Number.isInteger(day)||day<1||day>28){alert('금액과 지급일(1~28일)을 확인해 주세요.');return;}
+ const context=autoContext(),r=autoReq,picker=autoPickerReq;
+ if(!confirm(amount===null?'자동 지급을 해제할까요?':'자동 지급을 저장할까요?'))return;
+ if(!context()||r!==autoReq||picker!==autoPickerReq||autoAction||autoPickerLoading)return;
+ const token={},active=()=>context()&&autoAction===token;
+ autoAction=token;syncAutoControls();
+ try{
+  const {error}=await client.rpc(temporary?'nyang_temp_auto_set':'nyang_auto_set',{...(temporary?{p_temp_id:id}:{p_user:id}),p_amount:amount,p_day:day});
+  if(!active())return;if(error)throw error;clearAutoPicker();await loadAuto();
+ }catch(e){if(active())alert('저장 실패 · 회원 상태와 자동 포인트 설정을 확인해 주세요.');}
+ finally{if(active()){autoAction=null;syncAutoControls();}}
+}
+ae('open').onclick=()=>{if(superAllowed)location.hash='admin-auto';};ae('back').onclick=()=>location.hash='admin';ae('home').onclick=()=>location.hash='';ae('search').oninput=paintAuto;ae('add').onclick=()=>openAuto(null);ae('cancel').onclick=()=>{if(!autoAction){clearAutoPicker();syncAutoControls();}};ae('user').onchange=syncAutoControls;ae('save').onclick=()=>saveAuto(ae('user').value,ae('amount').value.trim(),Number(ae('day').value));
 let broadcastLoaded=false,broadcastVersion=0,railTimer=null,railBusy=false;
 function railPaint(status,message=''){const c=document.getElementById('rail-connect'),d=document.getElementById('rail-disconnect'),e=document.getElementById('rail-result');c.hidden=status==='connected';c.disabled=railBusy||status==='connecting';c.textContent=status==='connecting'?'방송 연동 중…':'방송 연동하기';d.hidden=status!=='connected';d.disabled=railBusy;e.textContent=message||({connected:'방송 연동 완료',connecting:'방송 연결 중…',failed:'방송 연결 실패. 방송이 시작되었는지 확인해 주세요.'}[status]||'');e.hidden=!e.textContent;}
 async function railAction(action){if(!streamerAllowed||!broadcastLoaded||railBusy)return;const v=broadcastVersion;clearTimeout(railTimer);railBusy=true;if(action==='connect')railPaint('connecting');try{const {data}=await client.auth.getSession();if(!data.session)throw Error('로그인이 필요합니다.');const r=await fetch('https://nyang-live-server-production.up.railway.app/site/'+action,{method:action==='status'?'GET':'POST',headers:{Authorization:'Bearer '+data.session.access_token},signal:AbortSignal.timeout(15000)});const j=await r.json();if(!r.ok)throw Error(j.error||'연결 실패');if(v!==broadcastVersion)return;railBusy=false;railPaint(j.status);if(j.status==='connecting'||j.status==='connected')railTimer=setTimeout(()=>railAction('status'),3000);}catch(e){if(v===broadcastVersion){railBusy=false;railPaint('idle',e.message);}}finally{if(v===broadcastVersion)railBusy=false;}}
@@ -363,7 +462,7 @@ obsEl('test').onclick=()=>{if(obsActive())window.open(OBS_BASE+'/overlay#preview
 function loadBroadcast(){clearObs();railPaint('idle');railAction('status');}
 document.getElementById('rail-connect').onclick=()=>railAction('connect');document.getElementById('rail-disconnect').onclick=()=>railAction('disconnect');document.getElementById('broadcast-open').onclick=()=>{if(streamerAllowed)location.hash='admin-broadcast';};document.getElementById('broadcast-back').onclick=()=>location.hash='admin';document.getElementById('broadcast-home').onclick=()=>location.hash='';
 let consentPending=false;
-function render(){document.getElementById("consent-panel").hidden=!authenticated||!consentPending;document.getElementById('startup').hidden=true;const ready=authenticated&&pinReady&&!!nickname&&accountPinReady;const itemPages=syncNyItemPages(ready);const broadcast=ready&&adminAllowed&&streamerAllowed&&location.hash==="#admin-broadcast";document.getElementById("broadcast-open").hidden=!streamerAllowed;document.getElementById("broadcast-page").hidden=!broadcast;if(broadcast&&!broadcastLoaded){broadcastLoaded=true;loadBroadcast();}else if(!broadcast){broadcastLoaded=false;broadcastVersion++;clearTimeout(railTimer);railBusy=false;clearObs();}const notice=ready&&location.hash==='#notice';renderNotice(notice);const tiktok=ready&&location.hash==='#tiktok';document.getElementById("tiktok-page").hidden=!tiktok;if(tiktok&&!ttActive){ttActive=true;ttLoad();}else if(!tiktok){ttActive=false;ttVersion++;}const sandboxVisible=tiktok&&superAllowed;const sandboxPanel=document.getElementById("sandbox-panel");const sandboxWasVisible=!sandboxPanel.hidden;sandboxPanel.hidden=!sandboxVisible;if(sandboxVisible&&!sandboxWasVisible)sandboxLoad();if(!sandboxVisible&&sandboxWasVisible){document.getElementById("sandbox-status").textContent="";}const update=ready&&location.hash==='#update';document.getElementById("update-page").hidden=!update;document.getElementById("account-pin-panel").hidden=!authenticated||!pinReady||!nickname||accountPinReady;const withdrawalAdmin=ready&&adminAllowed&&superAllowed&&location.hash==='#admin-withdrawal';document.getElementById('withdraw-admin-open').hidden=!superAllowed;document.getElementById('withdraw-admin-page').hidden=!withdrawalAdmin;syncWithdrawalList(withdrawalAdmin&&!document.hidden);const roles=ready&&adminAllowed&&superAllowed&&location.hash==='#admin-roles';document.getElementById('roles-open').hidden=!superAllowed;document.getElementById('roles-page').hidden=!roles;if(!roles){rolesLoaded=false;rolesReq++;rolesRows=[];document.getElementById('roles-list').replaceChildren();}else if(!rolesLoaded)loadRoles();const sitepin=ready&&adminAllowed&&superAllowed&&location.hash==='#admin-sitepin';document.getElementById('sitepin-open').hidden=!superAllowed;document.getElementById('sitepin-page').hidden=!sitepin;if(!sitepin){siteLoaded=false;siteReq++;siteRows=[];document.getElementById('sitepin-list').replaceChildren();}else if(!siteLoaded)loadSitePins();const accountpin=ready&&adminAllowed&&superAllowed&&location.hash==='#admin-accountpin';document.getElementById('accountpin-open').hidden=!superAllowed;document.getElementById('accountpin-page').hidden=!accountpin;if(!accountpin){acctLoaded=false;acctReq++;acctRows=[];document.getElementById('accountpin-list').replaceChildren();}else if(!acctLoaded)loadAcctPins();const auto=ready&&adminAllowed&&superAllowed&&location.hash==='#admin-auto';ae('open').hidden=!superAllowed;ae('page').hidden=!auto;if(!auto){autoLoaded=false;autoReq++;autoRows=[];ae('list').replaceChildren();ae('form').hidden=true;ae('user').replaceChildren();}else if(!autoLoaded)loadAuto();const admin=ready&&adminAllowed&&location.hash==='#admin';document.getElementById('admin-page').hidden=!admin;document.getElementById('money-open').hidden=!moneyAllowed;const money=ready&&adminAllowed&&moneyAllowed&&location.hash==='#admin-money';document.getElementById('money-page').hidden=!money;if(!money)clearMoney();else if(!moneyLoaded)loadMoney();const users=ready&&adminAllowed&&location.hash==='#admin-users';document.getElementById('users-page').hidden=!users;if(!users)clearUsers();else if(document.getElementById('users-panel').hidden)loadUsers();document.getElementById('admin-top').hidden=!ready||itemPages||['#tiktok','#update','#notice','#admin','#admin-users','#admin-money','#admin-roles','#admin-withdrawal','#admin-sitepin','#admin-accountpin','#admin-auto','#admin-broadcast','#admin-temp-users','#transfer','#transfer-direct','#transfer-amount','#transfer-confirm','#transfer-pin','#transfer-done','#my-nyang','#account-management'].includes(location.hash);const transfer=ready&&['#transfer','#transfer-direct','#transfer-amount','#transfer-confirm','#transfer-pin','#transfer-done'].includes(location.hash);document.getElementById('transfer-page').hidden=!transfer||location.hash!=='#transfer';document.getElementById('direct-page').hidden=!transfer||location.hash!=='#transfer-direct';document.getElementById('amount-page').hidden=!transfer||location.hash!=='#transfer-amount'||!recipient;for(const stage of ['confirm','pin','done'])document.getElementById('transfer-'+stage).hidden=!transfer||location.hash!=='#transfer-'+stage||(stage!=='done'&&!recipient);const detail=ready&&location.hash==='#my-nyang';const manage=ready&&location.hash==='#account-management';document.getElementById('manage').hidden=!manage;document.getElementById('manage-number').textContent=manage?document.getElementById('account-number').textContent:'';document.getElementById('manage-name').textContent=manage?nickname:'';document.getElementById('login').hidden=authenticated;document.getElementById('home').hidden=!ready||itemPages||detail||manage||transfer||admin||users||money||roles||withdrawalAdmin||sitepin||accountpin||auto||notice||update||tiktok||broadcast;document.getElementById('detail').hidden=!detail;document.getElementById('pin-panel').hidden=!authenticated||pinReady||consentPending;document.getElementById('nickname-panel').hidden=!authenticated||!pinReady||!!nickname;document.body.classList.toggle('detail-open',itemPages||detail||manage||transfer||admin||users||money||roles||withdrawalAdmin||sitepin||accountpin||auto||notice||update||tiktok||broadcast);}
+function render(){document.getElementById("consent-panel").hidden=!authenticated||!consentPending;document.getElementById('startup').hidden=true;const ready=authenticated&&pinReady&&!!nickname&&accountPinReady;const itemPages=syncNyItemPages(ready);const broadcast=ready&&adminAllowed&&streamerAllowed&&location.hash==="#admin-broadcast";document.getElementById("broadcast-open").hidden=!streamerAllowed;document.getElementById("broadcast-page").hidden=!broadcast;if(broadcast&&!broadcastLoaded){broadcastLoaded=true;loadBroadcast();}else if(!broadcast){broadcastLoaded=false;broadcastVersion++;clearTimeout(railTimer);railBusy=false;clearObs();}const notice=ready&&location.hash==='#notice';renderNotice(notice);const tiktok=ready&&location.hash==='#tiktok';document.getElementById("tiktok-page").hidden=!tiktok;if(tiktok&&!ttActive){ttActive=true;ttLoad();}else if(!tiktok){ttActive=false;ttVersion++;}const sandboxVisible=tiktok&&superAllowed;const sandboxPanel=document.getElementById("sandbox-panel");const sandboxWasVisible=!sandboxPanel.hidden;sandboxPanel.hidden=!sandboxVisible;if(sandboxVisible&&!sandboxWasVisible)sandboxLoad();if(!sandboxVisible&&sandboxWasVisible){document.getElementById("sandbox-status").textContent="";}const update=ready&&location.hash==='#update';document.getElementById("update-page").hidden=!update;document.getElementById("account-pin-panel").hidden=!authenticated||!pinReady||!nickname||accountPinReady;const withdrawalAdmin=ready&&adminAllowed&&superAllowed&&location.hash==='#admin-withdrawal';document.getElementById('withdraw-admin-open').hidden=!superAllowed;document.getElementById('withdraw-admin-page').hidden=!withdrawalAdmin;syncWithdrawalList(withdrawalAdmin&&!document.hidden);const roles=ready&&adminAllowed&&superAllowed&&location.hash==='#admin-roles';document.getElementById('roles-open').hidden=!superAllowed;document.getElementById('roles-page').hidden=!roles;if(!roles){rolesLoaded=false;rolesReq++;rolesRows=[];document.getElementById('roles-list').replaceChildren();}else if(!rolesLoaded)loadRoles();const sitepin=ready&&adminAllowed&&superAllowed&&location.hash==='#admin-sitepin';document.getElementById('sitepin-open').hidden=!superAllowed;document.getElementById('sitepin-page').hidden=!sitepin;if(!sitepin){siteLoaded=false;siteReq++;siteRows=[];document.getElementById('sitepin-list').replaceChildren();}else if(!siteLoaded)loadSitePins();const accountpin=ready&&adminAllowed&&superAllowed&&location.hash==='#admin-accountpin';document.getElementById('accountpin-open').hidden=!superAllowed;document.getElementById('accountpin-page').hidden=!accountpin;if(!accountpin){acctLoaded=false;acctReq++;acctRows=[];document.getElementById('accountpin-list').replaceChildren();}else if(!acctLoaded)loadAcctPins();const auto=ready&&adminAllowed&&superAllowed&&location.hash==='#admin-auto';ae('open').hidden=!superAllowed;ae('page').hidden=!auto;if(!auto)clearAuto();else if(!autoLoaded)loadAuto();const admin=ready&&adminAllowed&&location.hash==='#admin';document.getElementById('admin-page').hidden=!admin;document.getElementById('money-open').hidden=!moneyAllowed;const money=ready&&adminAllowed&&moneyAllowed&&location.hash==='#admin-money';document.getElementById('money-page').hidden=!money;if(!money)clearMoney();else if(!moneyLoaded)loadMoney();const users=ready&&adminAllowed&&location.hash==='#admin-users';document.getElementById('users-page').hidden=!users;if(!users)clearUsers();else if(document.getElementById('users-panel').hidden)loadUsers();document.getElementById('admin-top').hidden=!ready||itemPages||['#tiktok','#update','#notice','#admin','#admin-users','#admin-money','#admin-roles','#admin-withdrawal','#admin-sitepin','#admin-accountpin','#admin-auto','#admin-broadcast','#admin-temp-users','#transfer','#transfer-direct','#transfer-amount','#transfer-confirm','#transfer-pin','#transfer-done','#my-nyang','#account-management'].includes(location.hash);const transfer=ready&&['#transfer','#transfer-direct','#transfer-amount','#transfer-confirm','#transfer-pin','#transfer-done'].includes(location.hash);document.getElementById('transfer-page').hidden=!transfer||location.hash!=='#transfer';document.getElementById('direct-page').hidden=!transfer||location.hash!=='#transfer-direct';document.getElementById('amount-page').hidden=!transfer||location.hash!=='#transfer-amount'||!recipient;for(const stage of ['confirm','pin','done'])document.getElementById('transfer-'+stage).hidden=!transfer||location.hash!=='#transfer-'+stage||(stage!=='done'&&!recipient);const detail=ready&&location.hash==='#my-nyang';const manage=ready&&location.hash==='#account-management';document.getElementById('manage').hidden=!manage;document.getElementById('manage-number').textContent=manage?document.getElementById('account-number').textContent:'';document.getElementById('manage-name').textContent=manage?nickname:'';document.getElementById('login').hidden=authenticated;document.getElementById('home').hidden=!ready||itemPages||detail||manage||transfer||admin||users||money||roles||withdrawalAdmin||sitepin||accountpin||auto||notice||update||tiktok||broadcast;document.getElementById('detail').hidden=!detail;document.getElementById('pin-panel').hidden=!authenticated||pinReady||consentPending;document.getElementById('nickname-panel').hidden=!authenticated||!pinReady||!!nickname;document.body.classList.toggle('detail-open',itemPages||detail||manage||transfer||admin||users||money||roles||withdrawalAdmin||sitepin||accountpin||auto||notice||update||tiktok||broadcast);}
 function status(message){const el=document.getElementById('login-status');el.hidden=!message;el.textContent=message;}
 window.document.getElementById('admin-open').onclick=async()=>{await checkAdmin();if(adminAllowed&&authenticated&&pinReady&&accountPinReady&&!document.hidden)location.hash='admin';};document.getElementById('admin-back').onclick=document.getElementById('admin-home').onclick=()=>{location.hash='';};
 addEventListener('hashchange',()=>{render();if(['#admin','#admin-users','#admin-money','#admin-roles','#admin-withdrawal','#admin-sitepin','#admin-accountpin','#admin-auto','#admin-broadcast','#admin-items','#admin-temp-users'].includes(location.hash)&&authenticated&&pinReady&&accountPinReady)checkAdmin();});
@@ -609,8 +708,9 @@ async function loadNyItemHistory(mode,member,active){
  const prefix=mode==='own'?'items':'admin-items',list=nyItemEl(prefix+'-history');
  nyItemStatus(prefix+'-history-status','내역 불러오는 중…');list.replaceChildren();
  try{
-  const args=member?{p_user_id:member.user_id}:{};
-  const {data,error}=await client.rpc('nyang_item_history',args);
+  const temporary=member?.is_temporary===true;
+   const args=temporary?{p_temp_id:member.user_id}:member?{p_user_id:member.user_id}:{};
+   const {data,error}=await client.rpc(temporary?'nyang_temp_item_history':'nyang_item_history',args);
   if(!active())return;if(error)throw error;
   const count=nyItemRenderHistory(list,data);nyItemStatus(prefix+'-history-status',count?'':'아직 지급·회수 내역이 없어요.');
  }catch(e){if(active())nyItemStatus(prefix+'-history-status','내역 조회 실패. 새로고침 후 다시 확인해 주세요.',true);}
@@ -627,6 +727,7 @@ async function loadNyItems(){
  }catch(e){if(active())nyItemStatus('items-status','아이템 조회에 실패했어요. 새로고침해 주세요.',true);}
  finally{if(active())nyItemEl('items-refresh').disabled=false;await historyPromise;}
 }
+const nyItemMemberKey=member=>(member.is_temporary?'temp:':'real:')+member.user_id;
 function paintNyItemMembers(){
  if(!nyItemActive('admin'))return;
  const query=nyItemEl('admin-items-search').value.trim().toLowerCase(),list=nyItemEl('admin-items-members');
@@ -635,8 +736,10 @@ function paintNyItemMembers(){
  nyItemStatus('admin-items-members-status',nyItemMembers.length?'전체 '+nyItemNumber(nyItemMembers.length)+'명 · 검색 결과 '+nyItemNumber(rows.length)+'명':'등록된 회원이 없어요.');
  for(const member of rows){
   const b=nyItemNode('button',undefined,'ny-item-member');
-  b.type='button';b.dataset.itemMember=member.user_id;b.setAttribute('aria-pressed',String(member.user_id===nyItemSelected?.user_id));b.disabled=!!nyItemAction;
-  b.append(nyItemNode('span',member.nickname),nyItemNode('small',member.user_id.slice(0,8)));
+  b.type='button';b.dataset.itemMember=nyItemMemberKey(member);b.setAttribute('aria-pressed',String(!!nyItemSelected&&nyItemMemberKey(member)===nyItemMemberKey(nyItemSelected)));b.disabled=!!nyItemAction;
+   const label=nyItemNode('span',member.nickname,'ny-user-kind-label');
+   if(member.is_temporary)label.append(nyItemNode('span','임시 사용자','ny-user-kind'));
+   b.append(label,nyItemNode('small',member.user_id.slice(0,8)));
   b.onclick=()=>selectNyItemMember(member);list.append(b);
  }
 }
@@ -645,21 +748,22 @@ async function loadNyItemMembers(){
  const req=++nyItemMembersRequest,context=nyItemContext('admin'),active=()=>context()&&req===nyItemMembersRequest;
  nyItemEl('admin-items-members-refresh').disabled=true;nyItemEl('admin-items-members').replaceChildren();nyItemStatus('admin-items-members-status','회원 불러오는 중…');
  try{
-  const {data,error}=await client.rpc('nyang_item_members');if(!active())return;if(error||!Array.isArray(data))throw Error('Invalid members');
+  const {data,error}=await client.rpc('nyang_item_manage_members');if(!active())return;if(error||!Array.isArray(data))throw Error('Invalid members');
   const seen=new Set();nyItemMembers=data.filter(u=>{
-   if(!u||typeof u.user_id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(u.user_id)||typeof u.nickname!=='string'||seen.has(u.user_id))return false;
-   seen.add(u.user_id);return true;
-  }).map(u=>({user_id:u.user_id,nickname:u.nickname||'닉네임 미설정'})).sort((a,b)=>a.nickname.localeCompare(b.nickname,'ko')||a.user_id.localeCompare(b.user_id));
-  if(nyItemSelected){const next=nyItemMembers.find(u=>u.user_id===nyItemSelected.user_id);if(next)selectNyItemMember(next);else nyItemClearSelected();}
+   if(!u||typeof u.user_id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(u.user_id)||typeof u.nickname!=='string'||typeof u.is_temporary!=='boolean')return false;
+   const key=nyItemMemberKey(u);if(seen.has(key))return false;seen.add(key);return true;
+  }).map(u=>({user_id:u.user_id,nickname:u.nickname||'닉네임 미설정',is_temporary:u.is_temporary})).sort((a,b)=>a.nickname.localeCompare(b.nickname,'ko')||nyItemMemberKey(a).localeCompare(nyItemMemberKey(b)));
+  if(nyItemSelected){const next=nyItemMembers.find(u=>nyItemMemberKey(u)===nyItemMemberKey(nyItemSelected));if(next)selectNyItemMember(next);else nyItemClearSelected();}
   paintNyItemMembers();
  }catch(e){if(active()){nyItemMembers=[];nyItemClearSelected();nyItemEl('admin-items-members').replaceChildren();nyItemStatus('admin-items-members-status','회원 조회 실패. 권한 및 아이템 SQL 설정을 확인해 주세요.',true);}}
  finally{if(active())nyItemEl('admin-items-members-refresh').disabled=false;}
 }
 function selectNyItemMember(member){
- if(!nyItemActive('admin')||nyItemAction||!nyItemMembers.some(u=>u.user_id===member.user_id))return;
+ if(!nyItemActive('admin')||nyItemAction||!nyItemMembers.some(u=>nyItemMemberKey(u)===nyItemMemberKey(member)))return;
  nyItemSelected=member;nyItemEl('admin-items-selected').hidden=false;
  nyItemEl('admin-items-selection').textContent=member.nickname+'님의 아이템';
- nyItemEl('admin-items-selection-id').textContent='회원 ID: '+member.user_id.slice(0,8);
+  if(member.is_temporary)nyItemEl('admin-items-selection').append(nyItemNode('span','임시 사용자','ny-user-kind'));
+  nyItemEl('admin-items-selection-id').textContent=(member.is_temporary?'임시 사용자 ID: ':'회원 ID: ')+member.user_id.slice(0,8);
  nyItemStatus('admin-items-action-status','');paintNyItemMembers();loadNyItemMemberInventory();
 }
 async function loadNyItemMemberInventory(){
@@ -669,7 +773,7 @@ async function loadNyItemMemberInventory(){
  nyItemStatus('admin-items-status','아이템 불러오는 중…');
  const historyPromise=loadNyItemHistory('admin',member,active);
  try{
-  const {data,error}=await client.rpc('nyang_item_inventory',{p_user_id:member.user_id});if(!active())return;if(error)throw error;
+  const {data,error}=await client.rpc(member.is_temporary?'nyang_temp_item_inventory':'nyang_item_inventory',member.is_temporary?{p_temp_id:member.user_id}:{p_user_id:member.user_id});if(!active())return;if(error)throw error;
   const rows=nyItemCatalog(data);nyItemRenderCatalog(nyItemEl('admin-items-list'),rows,true);
   nyItemStatus('admin-items-status','총 '+nyItemNumber(rows.reduce((n,r)=>n+r.quantity,0))+'개 보유');
  }catch(e){if(active())nyItemStatus('admin-items-status','아이템 조회에 실패했어요. 다시 새로고침해 주세요.',true);}
@@ -681,7 +785,7 @@ async function adjustNyItem(item,input,sign){
  if(!/^\d+$/.test(input.value)||!Number.isInteger(amount)||amount<1||amount>10000){alert('수량은 1~10,000개 사이의 정수로 입력해 주세요.');input.focus();return;}
  if(sign<0&&amount>item.quantity){alert('보유 수량보다 많이 회수할 수 없어요.');return;}
  const member=nyItemSelected,context=nyItemContext('admin'),req=nyItemDetailRequest,verb=sign>0?'지급':'회수';
- if(!confirm(member.nickname+'님에게 '+item.name+' '+nyItemNumber(amount)+'개를 '+verb+'할까요?'))return;
+ if(!confirm((member.is_temporary?'임시 사용자 ':'')+member.nickname+'님에게 '+item.name+' '+nyItemNumber(amount)+'개를 '+verb+'할까요?'))return;
  if(!context()||nyItemSelected!==member||req!==nyItemDetailRequest||!input.isConnected)return;
  const action={request:crypto.randomUUID()},active=()=>context()&&nyItemSelected===member&&req===nyItemDetailRequest&&nyItemAction===action;
  nyItemAction=action;nyItemStatus('admin-items-action-status',verb+' 처리 중…');
@@ -689,7 +793,7 @@ async function adjustNyItem(item,input,sign){
  nyItemEl('admin-items-list').querySelectorAll('input,button').forEach(el=>el.disabled=true);
  nyItemEl('admin-items-members').querySelectorAll('button').forEach(el=>el.disabled=true);
  try{
-  const {data,error}=await client.rpc('nyang_item_adjust',{p_user_id:member.user_id,p_item_key:item.item_key,p_delta:amount*sign,p_request_id:action.request});
+  const {data,error}=await client.rpc(member.is_temporary?'nyang_temp_user_adjust_item':'nyang_item_adjust',{...(member.is_temporary?{p_temp_id:member.user_id}:{p_user_id:member.user_id}),p_item_key:item.item_key,p_delta:amount*sign,p_request_id:action.request});
   if(!active())return;if(error)throw error;
   if(data===null||data===undefined||!Number.isSafeInteger(Number(data))||Number(data)<0)throw Error('Unexpected result');
   nyItemStatus('admin-items-action-status',item.name+' '+nyItemNumber(amount)+'개 '+verb+' 완료 · 남은 수량 '+nyItemNumber(data)+'개');
@@ -735,10 +839,11 @@ function nyDirBalance(value){
  return BigInt(String(value)).toLocaleString('ko-KR')+'냥';
 }
 function nyDirRow(raw){
- if(!raw||typeof raw.nickname!=='string'||!raw.nickname.trim()||!Array.isArray(raw.items))throw Error('Invalid directory member');
+ if(!raw||typeof raw.nickname!=='string'||!raw.nickname.trim()||!Array.isArray(raw.items)||typeof raw.is_temporary!=='boolean')throw Error('Invalid directory member');
  const row=nyItemNode('article',undefined,'ny-directory-card');
  const top=nyItemNode('div',undefined,'ny-directory-top');
  const name=nyItemNode('h2',raw.nickname,'ny-directory-name');
+ if(raw.is_temporary)name.append(nyItemNode('span','임시 사용자','ny-user-kind'));
  const balance=nyItemNode('div',undefined,'ny-directory-balance');
  balance.append(nyItemNode('small','보유 냥'),nyItemNode('strong',nyDirBalance(raw.balance)));
  top.append(name,balance);
@@ -771,7 +876,7 @@ async function loadNyUserDirectory(reset=false){
  nyItemEl('public-users-more').disabled=true;
  nyItemStatus('public-users-status','회원 불러오는 중…');
  try{
-  const {data,error}=await client.rpc('nyang_public_user_list',{p_search:query,p_limit:nyDirLimit,p_offset:offset});
+  const {data,error}=await client.rpc('nyang_public_user_list_v2',{p_search:query,p_limit:nyDirLimit,p_offset:offset});
   if(!active())return;
   if(error||!Array.isArray(data)||data.length>nyDirLimit)throw Error('Invalid directory');
   const fragment=document.createDocumentFragment();
@@ -984,7 +1089,10 @@ async function nyTempRunAction(action){
   }
   success=true;nyTempStatus('action-status',action.done);
  }catch(e){
-  if(active())nyTempStatus('action-status','처리 실패 또는 결과 확인 불가. 현재 보유량과 연결 상태를 새로고침한 뒤 다시 진행해 주세요.',true);
+  if(active()){
+   const autoConflict=action.rpc==='nyang_temp_user_link'&&typeof e?.message==='string'&&e.message.includes('자동 포인트');
+   nyTempStatus('action-status',autoConflict?'자동 포인트 설정을 함께 이전할 수 없어요. 연결할 실제 회원에게 이미 자동 포인트가 설정되어 있는지 확인하고, 사이트 개발진 권한으로 다시 시도해 주세요.':'처리 실패 또는 결과 확인 불가. 현재 보유량과 연결 상태를 새로고침한 뒤 다시 진행해 주세요.',true);
+  }
  }finally{
   if(active()){
    nyTempAction=null;nyTempSyncControls();
@@ -1025,7 +1133,7 @@ function nyTempLink(){
  if(!nyTempReady()||nyTempAction||nyTempLoading||!r||r.linked_at||!target||!nyTempMemberLoaded||nyTempMemberLoading||(!moneyAllowed&&r.balance>0n)||!nyTempMembers.includes(target))return;
  const items=r.items.filter(i=>i.quantity>0).map(i=>i.name+' '+nyItemNumber(i.quantity)+'개').join(', ')||'없음';
  const context=nyTempContext();
- if(!confirm('임시 사용자 '+r.nickname+'님을 실제 회원 '+target.nickname+'님과 연결할까요?\n\n회원 ID: '+target.user_id+'\n추가할 냥: '+nyTempAmount(r.balance)+'\n추가할 아이템: '+items+'\n\n실제 회원의 기존 보유 냥과 아이템에 더해지며 덮어쓰지 않습니다. 연결 후에는 취소할 수 없습니다. 정확한 회원인지 확인해 주세요.'))return;
+ if(!confirm('임시 사용자 '+r.nickname+'님을 실제 회원 '+target.nickname+'님과 연결할까요?\n\n회원 ID: '+target.user_id+'\n추가할 냥: '+nyTempAmount(r.balance)+'\n추가할 아이템: '+items+'\n\n실제 회원의 기존 보유 냥과 아이템에 더해지며 덮어쓰지 않습니다. 임시 자동 포인트 설정이 있다면 다음 지급일과 함께 이전하며, 실제 회원에 이미 설정이 있으면 연결이 중단됩니다. 연결 후에는 취소할 수 없습니다. 정확한 회원인지 확인해 주세요.'))return;
  if(!context()||nyTempSelected()!==r||nyTempTarget!==target||(!moneyAllowed&&r.balance>0n))return;
  nyTempRunAction({rpc:'nyang_temp_user_link',args:{p_temp_id:r.temp_id,p_target_user_id:target.user_id},progress:'실제 회원과 연결 중…',done:'연결 완료 · 실제 회원의 기존 보유량에 추가했어요.',nickname:r.nickname});
 }
